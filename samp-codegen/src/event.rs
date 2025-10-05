@@ -1,88 +1,165 @@
 use proc_macro::TokenStream;
 use quote::{quote, quote_spanned};
+
 use syn::parse::{Parse, ParseStream};
-use syn::{parse_macro_input, Error, Ident, ItemFn, LitStr, Result, Token};
+use syn::spanned::Spanned;
+use syn::{
+    parse_macro_input, Error, FnArg, Ident, ItemFn, LitStr, Pat, Result, Token, Type,
+};
 
-use crate::REG_EVENT_PREFIX;
-
-struct EventName {
+/// event(name = "OnGameModeInit")
+struct EventArgs {
     pub name: String,
 }
 
-impl Parse for EventName {
+impl Parse for EventArgs {
     fn parse(input: ParseStream) -> Result<Self> {
-        // We only support: #[event(name = "...")]
+        // ожидаем: name = "..."
         let ident: Ident = input.parse()?;
         if ident != "name" {
             return Err(Error::new(ident.span(), "expected `name = \"...\"`"));
         }
         let _: Token![=] = input.parse()?;
         let lit: LitStr = input.parse()?;
-        Ok(EventName { name: lit.value() })
+        Ok(Self { name: lit.value() })
     }
 }
 
 pub fn create_event(args: TokenStream, input: TokenStream) -> TokenStream {
-    let ev = parse_macro_input!(args as EventName);
-    let origin_fn = parse_macro_input!(input as ItemFn);
+    let args = parse_macro_input!(args as EventArgs);
+    let input_fn = parse_macro_input!(input as ItemFn);
+    let user_fn_ident = input_fn.sig.ident.clone();
+    let user_fn_ident_str = user_fn_ident.to_string();
 
-    let vis = &origin_fn.vis;
-    let origin_name = &origin_fn.ident;
-    let reg_name = prepend(&origin_fn.ident, REG_EVENT_PREFIX);
+    // Check signature: [&self], (&Amx), [typed parameters...]
+    // MVP: We only support i32 event parameters other than &Amx.
+    let mut inputs = input_fn.sig.inputs.clone().into_iter();
 
-    // For MVP we support only 2 callbacks.
-    let setter = match ev.name.as_str() {
-        "OnGameModeInit" => {
-            // set_on_game_mode_init(|amx| { Self::on_game_mode_init(amx) })
-            quote_spanned! { origin_fn.span()=>
-                unsafe {
-                    samp::events::set_on_game_mode_init(|amx: &samp::amx::Amx| -> i32 {
-                        let plugin = samp::plugin::get::<Self>();
-                        let this = unsafe { plugin.as_ref() };
-                        match this.#origin_name(amx) {
-                            Ok(v) => samp::plugin::convert_return_value(v),
-                            Err(_e) => 1, // continue the callback chain
-                        }
-                    });
-                }
-            }
-        }
-        "OnPlayerConnect" => {
-            // set_on_player_connect(|amx, player_id| { Self::on_connect(amx, player_id) })
-            quote_spanned! { origin_fn.span()=>
-                unsafe {
-                    samp::events::set_on_player_connect(|amx: &samp::amx::Amx, player_id: i32| -> i32 {
-                        let plugin = samp::plugin::get::<Self>();
-                        let this = unsafe { plugin.as_ref() };
-                        match this.#origin_name(amx, player_id) {
-                            Ok(v) => samp::plugin::convert_return_value(v),
-                            Err(_e) => 1,
-                        }
-                    });
-                }
-            }
-        }
-        other => {
+    // 1) &self / self — skip
+    let _self_ok = match inputs.next() {
+        Some(FnArg::Receiver(_)) => true,
+        Some(FnArg::Typed(_)) => {
             return Error::new(
-                origin_fn.sig.ident.span(),
-                format!("unsupported event `{}` (MVP supports only OnGameModeInit, OnPlayerConnect)", other),
+                user_fn_ident.span(),
+                "#[event] method must be an inherent method (have `&self`)",
             )
             .to_compile_error()
-            .into();
+            .into()
+        }
+        None => {
+            return Error::new(
+                user_fn_ident.span(),
+                "#[event] method must have signature like `fn(&self, amx: &Amx, ...)`",
+            )
+            .to_compile_error()
+            .into()
         }
     };
 
-    let generated = quote! {
-        #origin_fn
+    // 2) &Amx — skip, but check if one exists
+    let _amx_ok = match inputs.next() {
+        Some(FnArg::Typed(pat_ty)) => {
+            match *pat_ty.ty {
+                Type::Path(_) | Type::Reference(_) => true,
+                _ => false,
+            }
+        }
+        _ => false,
+    };
 
-        #vis fn #reg_name() {
-            #setter
+    if !_amx_ok {
+        return Error::new(
+            user_fn_ident.span(),
+            "#[event] method must take `&Amx` as the second argument",
+        )
+        .to_compile_error()
+        .into();
+    }
+
+    // Other parameters (MVP: i32 only)
+    // For each, generate a read from Args::next::<i32>()
+    let mut read_args: Vec<proc_macro2::TokenStream> = Vec::new();
+    for (idx, arg) in inputs.enumerate() {
+        match arg {
+            FnArg::Typed(pat_ty) => {
+                let var_ident = match *pat_ty.pat {
+                    Pat::Ident(ref pi) => pi.ident.clone(),
+                    _ => Ident::new(&format!("arg{}", idx), pat_ty.ty.span()),
+                };
+
+                let is_i32 = match *pat_ty.ty {
+                    Type::Path(ref tp) => {
+                        tp.path.segments.last().map(|s| s.ident == "i32").unwrap_or(false)
+                    }
+                    _ => false,
+                };
+
+                if !is_i32 {
+                    return Error::new(
+                        pat_ty.ty.span(),
+                        "Only `i32` parameters are supported by #[event] MVP",
+                    )
+                    .to_compile_error()
+                    .into();
+                }
+
+                read_args.push(quote_spanned! {pat_ty.ty.span()=>
+                    let #var_ident: i32 = match __args.next::<i32>() {
+                        Some(v) => v,
+                        None => 0,
+                    };
+                });
+            }
+            _ => {
+                return Error::new(
+                    user_fn_ident.span(),
+                    "Unsupported argument form in #[event] method",
+                )
+                .to_compile_error()
+                .into();
+            }
+        }
+    }
+
+    // Name of the thunk and the registrar
+    let thunk_ident = Ident::new(
+        &format!("__samp_event_handler_{}", user_fn_ident_str),
+        user_fn_ident.span(),
+    );
+    let reg_ident = Ident::new(
+        &format!("__samp_reg_event_{}", user_fn_ident_str),
+        user_fn_ident.span(),
+    );
+
+    // Generation:
+    //
+    // - leave the user function as is
+    // - add a thunk: fn(&Amx, *mut i32) -> i32
+    // - add a logger: call samp::events::register_event("Name", thunk)
+    let expanded = quote! {
+        #input_fn
+
+        #[doc(hidden)]
+        fn #thunk_ident(__amx: &samp::amx::Amx, __params: *mut i32) -> i32 {
+            let __inst = unsafe { samp::plugin::get::<Self>() };
+            let __inst = unsafe { __inst.as_ref() };
+
+            // We create a stream of arguments and read them in the order specified by the user in the signature.
+            let mut __args = samp::args::Args::new(__amx, __params);
+            #(#read_args)*
+
+            // Call a custom handler.
+            match __inst.#user_fn_ident(__amx #(, #read_args)* ) {
+                Ok(v) => samp::plugin::convert_return_value(v),
+                Err(_) => 1, // by default we don't block the chain
+            }
+        }
+
+        #[doc(hidden)]
+        pub fn #reg_ident() {
+            samp::events::register_event(#args.name, #thunk_ident);
         }
     };
 
-    generated.into()
-}
-
-fn prepend(ident: &Ident, prefix: &str) -> Ident {
-    Ident::new(&format!("{}{}", prefix, ident), ident.span())
+    TokenStream::from(expanded)
 }
