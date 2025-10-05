@@ -5,14 +5,24 @@ use proc_macro::TokenStream;
 
 mod native;
 mod plugin;
+mod event;
 
 pub(crate) const NATIVE_PREFIX: &str = "__samp_native_";
 pub(crate) const REG_PREFIX: &str = "__samp_reg_";
+
+pub(crate) const EVENT_PREFIX: &str = "__samp_event_";
+pub(crate) const REG_EVENT_PREFIX: &str = "__samp_reg_event_";
 
 /// Generate C function that parses passed argument and calls current function.
 #[proc_macro_attribute]
 pub fn native(args: TokenStream, input: TokenStream) -> TokenStream {
     native::create_native(args, input)
+}
+
+/// Generate Rust wrapper for SA:MP public callback (event) and expose registrar.
+#[proc_macro_attribute]
+pub fn event(args: TokenStream, input: TokenStream) -> TokenStream {
+    event::create_event(args, input)
 }
 
 /// Generates common plugin C interface.

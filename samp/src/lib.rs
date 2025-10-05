@@ -57,8 +57,9 @@ pub mod amx;
 pub mod interlayer;
 pub mod plugin;
 pub(crate) mod runtime;
+pub mod events;
 
-pub use samp_codegen::{initialize_plugin, native};
+pub use samp_codegen::{initialize_plugin, native, event};
 pub use samp_sdk::{args, cell, consts, error, exports, raw};
 pub use samp_sdk::{exec_public}; // macros
 
