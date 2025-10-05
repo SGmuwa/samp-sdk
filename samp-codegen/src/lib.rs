@@ -9,9 +9,7 @@ mod event;
 
 pub(crate) const NATIVE_PREFIX: &str = "__samp_native_";
 pub(crate) const REG_PREFIX: &str = "__samp_reg_";
-
-pub(crate) const EVENT_PREFIX: &str = "__samp_event_";
-pub(crate) const REG_EVENT_PREFIX: &str = "__samp_reg_event_";
+pub(crate) const REG_EVENT_PREFIX: &str = "__samp_reg_ev_";
 
 /// Generate C function that parses passed argument and calls current function.
 #[proc_macro_attribute]
@@ -19,7 +17,7 @@ pub fn native(args: TokenStream, input: TokenStream) -> TokenStream {
     native::create_native(args, input)
 }
 
-/// Generate Rust->event glue for Pawn public callbacks.
+/// Generate event registration shim for known callbacks.
 #[proc_macro_attribute]
 pub fn event(args: TokenStream, input: TokenStream) -> TokenStream {
     event::create_event(args, input)

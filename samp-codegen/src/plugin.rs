@@ -3,7 +3,7 @@ use quote::quote;
 
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
-use syn::{bracketed, parse_macro_input, Block, Ident, Path, Result, Stmt, Token};
+use syn::{bracketed, parse_macro_input, Block, Error, Ident, Path, Result, Stmt, Token};
 
 use crate::{REG_PREFIX, REG_EVENT_PREFIX};
 
@@ -15,43 +15,31 @@ struct InitPlugin {
 
 impl Parse for InitPlugin {
     fn parse(input: ParseStream) -> Result<Self> {
-        // Optional "natives: [..],"
-        let natives_list = if input.peek(Ident) {
-            let ident: Ident = input.parse()?;
-            if ident == "natives" {
-                let _: Token![:] = input.parse()?;
-                let content;
-                let _ = bracketed!(content in input);
-                let natives = content.parse_terminated(Path::parse)?;
-                let _: Token![,] = input.parse()?;
-                Some(natives)
-            } else {
-                // Put ident back? Simpler approach: treat as no natives and continue parsing events normally.
-                input.step_back(ident.span().source_text().map(|s| s.len()).unwrap_or(0));
-                None
-            }
-        } else {
-            None
-        };
+        let mut natives_list: Option<Punctuated<Path, Token![,]>> = None;
+        let mut events_list: Option<Punctuated<Path, Token![,]>> = None;
 
-        // Optional "events: [..],"
-        let events_list = if input.peek(Ident) {
-            let ident: Ident = input.parse()?;
-            if ident == "events" {
-                let _: Token![:] = input.parse()?;
-                let content;
-                let _ = bracketed!(content in input);
-                let events = content.parse_terminated(Path::parse)?;
-                let _: Token![,] = input.parse()?;
-                Some(events)
-            } else {
-                // Same as above: not "events", so ignore.
-                input.step_back(ident.span().source_text().map(|s| s.len()).unwrap_or(0));
-                None
+        // We allow sections in any order: natives: [...], events: [...],
+        while !input.is_empty() && !input.peek(Token![{]) {
+            if !input.peek(Ident) {
+                break;
             }
-        } else {
-            None
-        };
+            let ident: Ident = input.parse()?;
+            let _: Token![:] = input.parse()?;
+
+            let content;
+            let _ = bracketed!(content in input);
+
+            if ident == "natives" {
+                natives_list = Some(content.parse_terminated(Path::parse)?);
+            } else if ident == "events" {
+                events_list = Some(content.parse_terminated(Path::parse)?);
+            } else {
+                return Err(Error::new(ident.span(), "expected `natives: [...]` or `events: [...]`"));
+            }
+
+            // optional comma after section
+            let _: Option<Token![,]> = input.parse()?;
+        }
 
         Ok(InitPlugin {
             natives_list,
@@ -65,7 +53,7 @@ pub fn create_plugin(input: TokenStream) -> TokenStream {
     let mut plugin = parse_macro_input!(input as InitPlugin);
     let block = &plugin.block;
 
-    // Build native registration calls
+    // Вектор рег-функций для native'ов
     let natives: proc_macro2::TokenStream = plugin
         .natives_list
         .iter_mut()
@@ -81,7 +69,7 @@ pub fn create_plugin(input: TokenStream) -> TokenStream {
         })
         .collect();
 
-    // Build event registration calls
+    // Calling reg functions for events
     let events: proc_macro2::TokenStream = plugin
         .events_list
         .iter_mut()
@@ -122,28 +110,31 @@ pub fn create_plugin(input: TokenStream) -> TokenStream {
 
         #[no_mangle]
         pub extern "system" fn Supports() -> u32 {
+            // First, we create a runtime + plugin instance.
             let constructor = || {
                 #(#block)*
             };
-
-            // Initialize runtime + plugin instance first.
             samp::plugin::initialize(constructor);
 
-            // Register all requested event handlers before gameplay begins.
+            // We register event handlers from the list.
             { #events }
 
-            // Report supported features to SA-MP.
+            // We inform about supported features.
             samp::interlayer::supports()
         }
 
+        // === SERVER COLLABORATION PLUGIN (MVP): ===
+
+        // 1) OnGameModeInit
         #[no_mangle]
-        pub extern "system" fn OnPublicCall(
-            amx: *mut samp::raw::types::AMX,
-            name: *const i8,
-            params: *mut i32,
-            retval: *mut i32
-        ) -> i32 {
-            samp::events::on_public_call(amx, name, params, retval)
+        pub extern "system" fn OnGameModeInit() -> i32 {
+            samp::events::call_gamemode_init()
+        }
+
+        // 2) OnPlayerConnect
+        #[no_mangle]
+        pub extern "system" fn OnPlayerConnect(player_id: i32) -> i32 {
+            samp::events::call_player_connect(player_id)
         }
 
         #[no_mangle]
