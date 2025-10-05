@@ -41,9 +41,9 @@ impl Parse for EventName {
     }
 }
 
-// Создает обертку для callback'а и функцию-регистратор.
-// Требования к исходной функции: метод вида
-//   fn on_xxx(&self, amx: &Amx, <args...>) -> AmxResult<i32>
+// Creates a callback wrapper and a logger function.
+// Requirements for the original function: a method of the form
+// fn on_xxx(&self, amx: &Amx, <args...>) -> AmxResult<i32>
 pub fn create_event(args: TokenStream, input: TokenStream) -> TokenStream {
     let event = parse_macro_input!(args as EventName);
     let origin_fn = parse_macro_input!(input as ItemFn);
@@ -55,7 +55,7 @@ pub fn create_event(args: TokenStream, input: TokenStream) -> TokenStream {
 
     let amx_event_name = &event.name;
 
-    // Пропускаем первые два параметра (self, &Amx) и собираем идентификаторы остальных
+    // Skip the first two parameters (self, &Amx) and collect the identifiers of the rest
     let fn_input_idents = origin_fn
         .decl
         .inputs
@@ -76,7 +76,7 @@ pub fn create_event(args: TokenStream, input: TokenStream) -> TokenStream {
         .flatten()
         .collect::<Vec<_>>();
 
-    // Генерация извлечения аргументов из AMX (Args::next())
+    // Generate argument extraction from AMX (Args::next())
     let args_parsing: proc_macro2::TokenStream = if !fn_input_idents.is_empty() {
         origin_fn
             .decl
@@ -92,7 +92,7 @@ pub fn create_event(args: TokenStream, input: TokenStream) -> TokenStream {
                             let #ident = match args.next() {
                                 Some(#ident) => #ident,
                                 None => {
-                                    // не удалось распарсить — выставим возврат 0 и продолжим цепочку
+                                    // failed to parse - set return 0 and continue the chain
                                     unsafe { if !retval.is_null() { *retval = 0; } }
                                     return 1;
                                 }
@@ -108,10 +108,10 @@ pub fn create_event(args: TokenStream, input: TokenStream) -> TokenStream {
         proc_macro2::TokenStream::new()
     };
 
-    // Вызов исходного метода плагина
+    // Call the original plugin method
     let call_origin = quote!(plugin.as_ref().#origin_name(amx, #(#fn_input_idents),*));
 
-    // Обертка, вызываемая из диспетчера OnPublicCall
+    // Wrapper called from the OnPublicCall dispatcher
     let wrapper_generated = quote! {
         #vis fn #event_wrapper(
             amx_ptr: *mut samp::raw::types::AMX,
@@ -123,7 +123,7 @@ pub fn create_event(args: TokenStream, input: TokenStream) -> TokenStream {
             let amx = match samp::amx::get(amx_ident) {
                 Some(amx) => amx,
                 None => {
-                    // Совместимость с случаями, когда Amx еще не занесен (например, GDK)
+                    // Compatibility with cases where Amx is not yet included (e.g. GDK)
                     samp::amx::add(amx_ptr);
                     samp::amx::get(amx_ident).unwrap()
                 }
@@ -150,7 +150,7 @@ pub fn create_event(args: TokenStream, input: TokenStream) -> TokenStream {
         }
     };
 
-    // Регистратор: возвращает (имя callback'а, функция-обработчик)
+    // Registrar: returns (callback name, handler function)
     let reg_generated = quote! {
         #vis fn #reg_name() -> (&'static str, samp::events::EventCallback) {
             (#amx_event_name, Self::#event_wrapper)
