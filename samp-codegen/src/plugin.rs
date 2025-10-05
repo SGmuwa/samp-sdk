@@ -15,27 +15,43 @@ struct InitPlugin {
 
 impl Parse for InitPlugin {
     fn parse(input: ParseStream) -> Result<Self> {
-        let mut natives_list: Option<Punctuated<Path, Token![,]>> = None;
-        let mut events_list: Option<Punctuated<Path, Token![,]>> = None;
-
-        while input.peek(Ident) {
+        // Optional "natives: [..],"
+        let natives_list = if input.peek(Ident) {
             let ident: Ident = input.parse()?;
             if ident == "natives" {
                 let _: Token![:] = input.parse()?;
                 let content;
                 let _ = bracketed!(content in input);
-                natives_list = Some(content.parse_terminated(Path::parse)?);
-                let _: Option<Token![,]> = input.parse()?;
-            } else if ident == "events" {
+                let natives = content.parse_terminated(Path::parse)?;
+                let _: Token![,] = input.parse()?;
+                Some(natives)
+            } else {
+                // Put ident back? Simpler approach: treat as no natives and continue parsing events normally.
+                input.step_back(ident.span().source_text().map(|s| s.len()).unwrap_or(0));
+                None
+            }
+        } else {
+            None
+        };
+
+        // Optional "events: [..],"
+        let events_list = if input.peek(Ident) {
+            let ident: Ident = input.parse()?;
+            if ident == "events" {
                 let _: Token![:] = input.parse()?;
                 let content;
                 let _ = bracketed!(content in input);
-                events_list = Some(content.parse_terminated(Path::parse)?);
-                let _: Option<Token![,]> = input.parse()?;
+                let events = content.parse_terminated(Path::parse)?;
+                let _: Token![,] = input.parse()?;
+                Some(events)
             } else {
-                return Err(syn::Error::new(ident.span(), "Expected `natives` or `events` section"));
+                // Same as above: not "events", so ignore.
+                input.step_back(ident.span().source_text().map(|s| s.len()).unwrap_or(0));
+                None
             }
-        }
+        } else {
+            None
+        };
 
         Ok(InitPlugin {
             natives_list,
@@ -49,6 +65,7 @@ pub fn create_plugin(input: TokenStream) -> TokenStream {
     let mut plugin = parse_macro_input!(input as InitPlugin);
     let block = &plugin.block;
 
+    // Build native registration calls
     let natives: proc_macro2::TokenStream = plugin
         .natives_list
         .iter_mut()
@@ -64,6 +81,7 @@ pub fn create_plugin(input: TokenStream) -> TokenStream {
         })
         .collect();
 
+    // Build event registration calls
     let events: proc_macro2::TokenStream = plugin
         .events_list
         .iter_mut()
@@ -75,7 +93,7 @@ pub fn create_plugin(input: TokenStream) -> TokenStream {
                     last_part.value().ident.span(),
                 );
             }
-            quote!(#path(),)
+            quote!(#path();)
         })
         .collect();
 
@@ -103,40 +121,29 @@ pub fn create_plugin(input: TokenStream) -> TokenStream {
         }
 
         #[no_mangle]
+        pub extern "system" fn Supports() -> u32 {
+            let constructor = || {
+                #(#block)*
+            };
+
+            // Initialize runtime + plugin instance first.
+            samp::plugin::initialize(constructor);
+
+            // Register all requested event handlers before gameplay begins.
+            { #events }
+
+            // Report supported features to SA-MP.
+            samp::interlayer::supports()
+        }
+
+        #[no_mangle]
         pub extern "system" fn OnPublicCall(
             amx: *mut samp::raw::types::AMX,
             name: *const i8,
             params: *mut i32,
             retval: *mut i32
         ) -> i32 {
-            println!("OnPublicCall");
-            samp::events::on_public_call(name, amx, params, retval)
-        }
-
-        #[no_mangle]
-        pub extern "system" fn OnPublicCall2(
-            amx: *mut samp::raw::types::AMX,
-            name: *const i8,
-            params: *mut i32,
-            retval: *mut i32,
-            stop: *mut bool
-        ) -> i32 {
-            println!("OnPublicCall2");
-            samp::events::on_public_call2(name, amx, params, retval, stop)
-        }
-
-        #[no_mangle]
-        pub extern "system" fn Supports() -> u32 {
-            let constructor = || {
-                #(#block)*
-            };
-
-            samp::plugin::initialize(constructor);
-
-            let events = vec![#events];
-            samp::events::register(events);
-
-            samp::interlayer::supports()
+            samp::events::on_public_call(amx, name, params, retval)
         }
 
         #[no_mangle]

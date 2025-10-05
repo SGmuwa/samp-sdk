@@ -19,7 +19,7 @@ pub fn native(args: TokenStream, input: TokenStream) -> TokenStream {
     native::create_native(args, input)
 }
 
-/// Generate Rust wrapper for SA:MP public callback (event) and expose registrar.
+/// Generate Rust->event glue for Pawn public callbacks.
 #[proc_macro_attribute]
 pub fn event(args: TokenStream, input: TokenStream) -> TokenStream {
     event::create_event(args, input)
