@@ -109,6 +109,7 @@ pub fn create_plugin(input: TokenStream) -> TokenStream {
             params: *mut i32,
             retval: *mut i32
         ) -> i32 {
+            println!("OnPublicCall");
             samp::events::on_public_call(name, amx, params, retval)
         }
 
@@ -120,6 +121,7 @@ pub fn create_plugin(input: TokenStream) -> TokenStream {
             retval: *mut i32,
             stop: *mut bool
         ) -> i32 {
+            println!("OnPublicCall2");
             samp::events::on_public_call2(name, amx, params, retval, stop)
         }
 

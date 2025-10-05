@@ -33,6 +33,7 @@ pub fn on_public_call(
     params: *mut i32,
     retval: *mut i32,
 ) -> i32 {
+    println!("on_public_call");
     dispatch(name, amx, params, retval);
     1 // always continue the callback chain
 }
@@ -45,6 +46,7 @@ pub fn on_public_call2(
     retval: *mut i32,
     stop: *mut bool,
 ) -> i32 {
+    println!("on_public_call2");
     if !stop.is_null() {
         // By default, we do not block other handlers.
         unsafe { *stop = false; }
