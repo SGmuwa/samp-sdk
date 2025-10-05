@@ -15,43 +15,33 @@ struct InitPlugin {
 
 impl Parse for InitPlugin {
     fn parse(input: ParseStream) -> Result<Self> {
-        // Optional "natives: [..],"
-        let natives_list = if input.peek(Ident) {
-            let ident: Ident = input.parse()?;
-            if ident == "natives" {
-                let _: Token![:] = input.parse()?;
-                let content;
-                let _ = bracketed!(content in input);
-                let natives = content.parse_terminated(Path::parse)?;
-                let _: Token![,] = input.parse()?;
-                Some(natives)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let mut natives_list: Option<Punctuated<Path, Token![,]>> = None;
+        let mut events_list: Option<Punctuated<Path, Token![,]>> = None;
 
-        // Optional "events: [..],"
-        let events_list = if input.peek(Ident) {
+        // We allow sections in any order: `natives: [...]`, `events: [...]`, then the { ... } block.
+        while input.peek(Ident) {
             let ident: Ident = input.parse()?;
-            if ident == "events" {
-                let _: Token![:] = input.parse()?;
-                let content;
-                let _ = bracketed!(content in input);
-                let events = content.parse_terminated(Path::parse)?;
-                let _: Token![,] = input.parse()?;
-                Some(events)
+            let _: Token![:] = input.parse()?;
+
+            let content;
+            let _ = bracketed!(content in input);
+
+            if ident == "natives" {
+                natives_list = Some(content.parse_terminated(Path::parse)?);
+            } else if ident == "events" {
+                events_list = Some(content.parse_terminated(Path::parse)?);
             } else {
-                None
+                return Err(syn::Error::new(ident.span(), "expected `natives: [...]` or `events: [...]`"));
             }
-        } else {
-            None
-        };
+
+            // optional comma after section
+            let _: Option<Token![,]> = input.parse()?;
+        }
 
         Ok(InitPlugin {
             natives_list,
             events_list,
+            // the remainder (shaped block) is parsed as Stmt
             block: input.call(Block::parse_within)?,
         })
     }
