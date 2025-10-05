@@ -29,7 +29,6 @@ pub fn create_event(args: TokenStream, input: TokenStream) -> TokenStream {
     let args = parse_macro_input!(args as EventArgs);
     let origin_fn = parse_macro_input!(input as ItemFn);
 
-    let vis = &origin_fn.vis;
     let origin_name = &origin_fn.ident;
     let origin_name_str = origin_name.to_string();
 
@@ -97,7 +96,7 @@ pub fn create_event(args: TokenStream, input: TokenStream) -> TokenStream {
         }
     }
 
-    // thunk and registrar
+    // thunk and logger (associated functions inside impl)
     let thunk_ident = Ident::new(
         &format!("__samp_event_thunk_{}", origin_name_str),
         origin_fn.ident.span(),
@@ -133,7 +132,8 @@ pub fn create_event(args: TokenStream, input: TokenStream) -> TokenStream {
         // Register thunk at runtime under a specific public name
         #[doc(hidden)]
         pub fn #reg_ident() {
-            samp::events::register_event(#event_name_lit, #thunk_ident);
+            // IMPORTANT: associated function -> passed as Self::<fn>
+            samp::events::register_event(#event_name_lit, Self::#thunk_ident);
         }
     };
 
